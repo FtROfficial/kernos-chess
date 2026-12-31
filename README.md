@@ -4,7 +4,7 @@ Kernos Chess is the first product of O: MD. Its engine, Kernos Chess Intelligenc
 
 ## Build and run locally
 
-Use a C++20 compiler, GNU Make and `ar`. Protocol tests use Python 3 and its standard library. Use `clang-format` 23.1.7 for the formatting configuration in this repository.
+Use a C++20 compiler, GNU Make and `ar`. Protocol tests and dataset tooling use Python 3.11 or later and its standard library. The backend requires Go 1.25 or later. Use `clang-format` 23.1.7 for the formatting configuration in this repository.
 
 ```sh
 make help
@@ -35,3 +35,10 @@ make bench-analysis > analysis-samples.csv
 The analysis command emits a single JSON result for local callers, including the future Go service. Run `make help` for the target list. Add future training commands and pipeline stages as documented targets in this root Makefile so contributors can run them the same way.
 
 See the [engine architecture](docs/architecture/engine.md), [development requirements](DEV-REQUIREMENTS.md) and the change summaries for [0.0.1-A](docs/changes/0.0.1-A.md), [0.0.1-B](docs/changes/0.0.1-B.md), [0.0.1-C](docs/changes/0.0.1-C.md) and [0.0.1-D](docs/changes/0.0.1-D.md).
+
+Import annotated games locally with `./build/kci import-pgn < games.pgn` and run `make test-pgn` to verify the importer. [PGN format and recovery](docs/architecture/import-review.md) · [0.0.1-E change summary](docs/changes/0.0.1-E.md)
+
+Run `make backend` to build the local Go service, `make run-backend` to run it, and `make test-backend` to verify review, recovery and caching with the native engine. `make bench-review` exercises the server on loopback. The [local API and configuration](docs/architecture/import-review.md#go-service) describe the routes and defaults. [0.0.1-F change summary](docs/changes/0.0.1-F.md)
+
+The [teacher dataset workflow](docs/architecture/dataset.md) uses `make dataset-fixtures`, `make dataset-generate`, `make dataset-validate` and `make test-dataset`. It runs Stockfish and KCI locally on CPU and supports resuming the same dataset from a checkpoint.
+[0.0.1-G change summary](docs/changes/0.0.1-G.md)

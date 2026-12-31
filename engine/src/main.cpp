@@ -1,6 +1,7 @@
 #include "analysis_cli.hpp"
 #include "kci/fen.hpp"
 #include "kci/movegen.hpp"
+#include "pgn.hpp"
 #include "protocol.hpp"
 #include "uci.hpp"
 
@@ -17,6 +18,12 @@ int main (
         return 0;
     }
     const std::string_view command = argv[1];
+    if (command == "import-pgn" && argc == 2)
+    {
+        return kci::detail::import_pgn(std::cin,
+                                       std::cout,
+                                       std::cerr);
+    }
     if (command == "analyse")
     {
         return kci::detail::run_analysis_cli(
@@ -32,7 +39,7 @@ int main (
         std::cerr
             << "Usage: kci | kci moves '<FEN>' | kci perft "
                "'<FEN>' <depth> | kci analyse --fen "
-               "'<FEN>'\n";
+               "'<FEN>' | kci import-pgn\n";
         return 2;
     }
 
