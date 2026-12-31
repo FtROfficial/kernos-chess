@@ -1,8 +1,13 @@
+#include "kci/analysis.hpp"
+#include "kci/evaluation.hpp"
 #include "kci/fen.hpp"
+#include "kci/game.hpp"
 #include "kci/movegen.hpp"
 #include "kci/rules.hpp"
+#include "kci/search.hpp"
 
 #include <algorithm>
+#include <future>
 #include <iostream>
 #include <source_location>
 #include <stdexcept>
@@ -344,25 +349,316 @@ void check_tests ()
            "no legal replies outside check");
 }
 
-std::uint64_t perft (
-    const Position &board, int depth
+void game_rules_tests ()
+{
+    const auto game = [] (std::string_view fen)
+    { return GameState(position(fen)); };
+    const auto status = [&] (std::string_view fen)
+    { return game(fen).status(); };
+
+    expect(
+        status("7k/6Q1/6K1/8/8/8/8/8 b - - 150 80")
+                .outcome == Outcome::checkmate,
+        "checkmate takes precedence over the automatic draw"
+    );
+    expect(
+        status("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1").outcome ==
+            Outcome::stalemate,
+        "stalemate is terminal"
+    );
+    for (const auto fen :
+         {"4k3/8/8/8/8/8/8/4K3 w - - 0 1",
+          "4k3/8/8/8/8/8/8/2B1K3 w - - 0 1",
+          "4k3/8/8/8/8/8/8/2N1K3 w - - 0 1",
+          "4k3/8/8/4b3/8/8/8/2B1K3 w - - 0 1"})
+    {
+        expect(status(fen).outcome ==
+                   Outcome::insufficient_material,
+               fen);
+    }
+    for (const auto fen :
+         {"4k3/8/8/5b2/8/8/8/2B1K3 w - - 0 1",
+          "4k3/8/8/8/8/8/8/1NN1K3 w - - 0 1",
+          "4k3/8/8/8/8/8/3P4/4K3 w - - 0 1"})
+    {
+        expect(status(fen).outcome == Outcome::ongoing,
+               fen);
+    }
+
+    const auto at_99 =
+        game("4k3/8/8/8/8/8/4P3/R3K3 w - - 99 70");
+    expect(!at_99.status().claims.fifty_moves,
+           "99 halfmoves are insufficient");
+    expect(at_99.claims_after(move("a1a2"))->fifty_moves,
+           "quiet proposed move can enable claim");
+    expect(!at_99.claims_after(move("e2e3"))->fifty_moves,
+           "pawn moves reset the clock");
+    expect(!at_99.claims_after(move("e2e5")),
+           "illegal proposals are rejected");
+    expect(status("4k3/8/8/8/8/8/8/R3K3 w - - 100 70")
+               .claims.fifty_moves,
+           "claim at 100 halfmoves");
+    expect(status("4k3/8/8/8/8/8/8/R3K3 w - - 149 80")
+                   .outcome == Outcome::ongoing,
+           "149 halfmoves are still claimable");
+    expect(status("4k3/8/8/8/8/8/8/R3K3 w - - 150 80")
+                   .outcome == Outcome::seventy_five_moves,
+           "automatic draw at 150 halfmoves");
+}
+
+void repetition_tests ()
+{
+    GameState game(position(start));
+    expect(!game.play(move("e2e5")) &&
+               game.history().size() == 1,
+           "illegal replay leaves history unchanged");
+    for (int cycle = 1; cycle <= 4; ++cycle)
+    {
+        for (const auto reply : {"g1f3", "g8f6", "f3g1"})
+        {
+            expect(game.play(move(reply)), reply);
+        }
+        if (cycle == 2)
+        {
+            expect(
+                game.claims_after(move("f6g8"))->threefold,
+                "Black can claim a third occurrence with "
+                "the proposed move"
+            );
+        }
+        expect(game.play(move("f6g8")),
+               "complete the knight cycle");
+        if (cycle < 4)
+        {
+            expect(game.status().outcome ==
+                           Outcome::ongoing &&
+                       game.status().claims.threefold ==
+                           (cycle >= 2),
+                   "claim threshold");
+        }
+    }
+    expect(game.status().outcome ==
+               Outcome::fivefold_repetition,
+           "automatic draw on fifth occurrence");
+
+    const auto key = [] (std::string_view fen)
+    { return GameState(position(fen)).history().front(); };
+    expect(key("4k3/8/8/8/8/8/8/4K2R w K - 0 1") !=
+               key("4k3/8/8/8/8/8/8/4K2R w - - 4 3"),
+           "castling rights affect identity");
+    expect(key("4k3/8/8/8/8/8/8/4K2R w K - 0 1") ==
+               key("4k3/8/8/8/8/8/8/4K2R w K - 4 3"),
+           "counters do not affect repetition identity");
+    expect(key("k7/8/8/r4pPK/8/8/8/8 w - f6 0 2") ==
+               key("k7/8/8/r4pPK/8/8/8/8 w - - 0 2"),
+           "a pinned en passant pawn cannot distinguish "
+           "two positions");
+    expect(
+        key("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 2") !=
+            key("4k3/8/8/3pP3/8/8/8/4K3 w - - 0 2"),
+        "legal en passant changes the position identity"
+    );
+    expect(
+        perft(
+            position(
+                "4k3/8/8/8/8/8/8/R3K3 b - - "
+                "18446744073709551615 18446744073709551615"
+            ),
+            2
+        ) ==
+            perft(
+                position("4k3/8/8/8/8/8/8/R3K3 b - - 0 1"),
+                2
+            ),
+        "perft ignores draw thresholds and unrepresentable "
+        "counter updates"
+    );
+}
+
+void verify_line (
+    const GameState &root, const SearchResult &result
 )
 {
-    if (depth == 0)
+    if (result.best_move)
     {
-        return 1;
+        expect(!result.principal_variation.empty() &&
+                   result.principal_variation.front() ==
+                       result.best_move,
+               "the principal variation starts with the "
+               "best move");
     }
-    const auto moves = legal_moves(board);
-    if (depth == 1)
+
+    auto game = root;
+    for (const auto move : result.principal_variation)
     {
-        return moves.size();
+        expect(
+            game.play(move),
+            "every principal variation move must replay"
+        );
     }
-    std::uint64_t count = 0;
-    for (const Move candidate : moves)
+}
+
+void search_tests ()
+{
+    SearchLimits fixed;
+    fixed.depth = 3;
+    const GameState root(position(start));
+    const auto found = search(root, fixed);
+    expect(found.depth == 3 && found.best_move &&
+               found.score,
+           "fixed depth completes");
+    verify_line(root, found);
+
+    const GameState mate(
+        position("7k/8/5KQ1/8/8/8/8/8 w - - 0 1")
+    );
+    const auto forced = search(mate, fixed);
+    expect(forced.score ==
+                   Score{ScoreKind::mate_plies, 1} &&
+               forced.termination == SearchEnd::mate_found,
+           "find mate in one");
+    verify_line(mate, forced);
+    auto mated = mate;
+    expect(mated.play(*forced.best_move) &&
+               mated.status().outcome == Outcome::checkmate,
+           "reported mate ends the game");
+    const auto terminal = search(mated, fixed);
+    expect(!terminal.best_move &&
+               terminal.score ==
+                   Score{ScoreKind::mate_plies, 0} &&
+               terminal.termination == SearchEnd::terminal,
+           "checkmated root");
+
+    const GameState tactic(
+        position("4k3/8/8/8/8/8/q7/R3K3 w - - 0 1")
+    );
+    const auto shot = search(tactic, fixed);
+    expect(shot.best_move == move("a1a2") && shot.score &&
+               shot.score->value >= 500,
+           "capture the hanging queen");
+    verify_line(tactic, shot);
+
+    SearchLimits limited;
+    limited.nodes = 1;
+    const auto fallback = search(root, limited);
+    expect(fallback.nodes == 1 && fallback.best_move &&
+               !fallback.score && fallback.depth == 0 &&
+               fallback.termination ==
+                   SearchEnd::node_limit,
+           "exact node cap and unscored legal fallback");
+    verify_line(root, fallback);
+
+    limited.nodes = 30;
+    const auto bounded = search(root, limited);
+    expect(
+        bounded.nodes == 30 && bounded.depth == 1 &&
+            bounded.termination == SearchEnd::node_limit,
+        "last completed iteration survives a node limit"
+    );
+    verify_line(root, bounded);
+
+    SearchLimits expired;
+    expired.time = std::chrono::milliseconds(0);
+    const auto timed = search(root, expired);
+    expect(timed.nodes == 0 &&
+               timed.termination == SearchEnd::time_limit,
+           "known elapsed-time budget");
+    std::stop_source stop;
+    stop.request_stop();
+    const auto cancelled =
+        search(root, fixed, stop.get_token());
+    expect(cancelled.nodes == 0 && cancelled.best_move &&
+               cancelled.termination ==
+                   SearchEnd::cancelled,
+           "cancelled search");
+}
+
+void search_isolation_tests ()
+{
+    GameState repeated(position(start));
+    for (int repeat = 0; repeat < 2; ++repeat)
     {
-        count += perft(play(board, candidate), depth - 1);
+        for (const auto text :
+             {"g1f3", "g8f6", "f3g1", "f6g8"})
+        {
+            expect(repeated.play(move(text)), text);
+        }
     }
-    return count;
+    const GameState fresh(repeated.position());
+    SearchLimits depth;
+    depth.depth = 2;
+
+    auto draw_job =
+        std::async(std::launch::async,
+                   [&] { return search(repeated, depth); });
+    auto fresh_job =
+        std::async(std::launch::async,
+                   [&] { return search(fresh, depth); });
+    const auto drawn = draw_job.get();
+    const auto searched = fresh_job.get();
+    expect(drawn.termination == SearchEnd::claimable_draw &&
+               drawn.score ==
+                   Score{ScoreKind::centipawns, 0} &&
+               searched.termination ==
+                   SearchEnd::depth_limit &&
+               searched.depth == 2,
+           "identical FENs with different history have "
+           "separate search results");
+    verify_line(fresh, searched);
+
+    const GameState near_rule(
+        position("4k3/8/8/8/8/8/8/R3K3 w - - 99 70")
+    );
+    const GameState early(
+        position("4k3/8/8/8/8/8/8/R3K3 w - - 0 70")
+    );
+    const auto late_score = search(near_rule, depth);
+    const auto early_score = search(early, depth);
+    expect(late_score.score ==
+                   Score{ScoreKind::centipawns, 0} &&
+               early_score.score &&
+               early_score.score->value >= 500,
+           "draw-sensitive evaluations respect different "
+           "halfmove clocks");
+}
+
+void evaluation_tests ()
+{
+    const auto white =
+        position("4k3/8/8/8/3N4/4P3/8/4K3 w - - 0 1");
+    const auto black =
+        position("4k3/8/8/8/3N4/4P3/8/4K3 b - - 0 1");
+    const auto mirrored =
+        position("4k3/8/4p3/3n4/8/8/8/4K3 b - - 0 1");
+    expect(evaluate_conventional(position(start)) == 0,
+           "symmetric starting evaluation");
+    expect(evaluate_conventional(white) == 440,
+           "material and placement weights");
+    expect(evaluate_conventional(black) == -440,
+           "score follows the active colour");
+    expect(evaluate_conventional(mirrored) == 440,
+           "rank and colour reflection");
+    expect(
+        evaluate_conventional(
+            position("4k3/8/8/8/8/8/8/N3K3 w - - 0 1")
+        ) == 320,
+        "knight on the edge gets no centralisation bonus"
+    );
+
+    const GameState game(white);
+    SearchLimits limits;
+    limits.depth = 2;
+    const auto report = analyse(game, limits);
+    expect(report.engine_version == engine_version &&
+               report.evaluator_version ==
+                   conventional_evaluator_version &&
+               !report.model_version,
+           "typed analysis records its actual evaluator");
+    expect(report.search.score &&
+               report.search.score->value > 0 &&
+               report.search.depth == 2,
+           "typed analysis preserves the search result");
+    verify_line(game, report.search);
 }
 
 void reference_counts ()
@@ -399,7 +695,17 @@ int main ()
         {"Castling and rights", castling_tests},
         {"En passant and promotions", special_pawn_tests},
         {"Check and king safety", check_tests},
-        {"Reference perft counts", reference_counts}};
+        {"Game outcomes and draw eligibility",
+         game_rules_tests},
+        {"Repetition identity and history",
+         repetition_tests},
+        {"Reference perft counts", reference_counts},
+        {"Search tactics, bounds and cancellation",
+         search_tests},
+        {"Concurrent search and draw context",
+         search_isolation_tests},
+        {"Conventional evaluator and typed analysis",
+         evaluation_tests}};
     bool passed = true;
     for (const auto &test : tests)
     {

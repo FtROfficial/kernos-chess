@@ -13,4 +13,9 @@ legal_moves (const Position &position);
 // unrepresentable move counter returns an empty result.
 [[nodiscard]] std::optional<Position>
 apply_move (const Position &position, Move move);
+// Count move sequences, ignoring draws and both move
+// counters.
+inline constexpr unsigned max_perft_depth = 6;
+[[nodiscard]] std::uint64_t perft (const Position &position,
+                                   unsigned depth);
 } // namespace kci

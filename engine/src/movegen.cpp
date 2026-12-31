@@ -2,10 +2,12 @@
 
 #include "geometry.hpp"
 #include "kci/rules.hpp"
+#include "move_tree.hpp"
 
 #include <algorithm>
 #include <limits>
 #include <span>
+#include <stdexcept>
 #include <utility>
 
 namespace kci
@@ -27,10 +29,13 @@ class MoveGenerator
     }
 
     std::vector<Move> generate ();
+    std::uint64_t count_sequences (unsigned depth);
     std::optional<Position> apply (Move move);
+    Position play_for_search (Move move) const;
 
   private:
     Position play_candidate (Move move) const;
+    bool resets_halfmove_clock (Move move) const;
     void consider (Move move);
     void add_pawn_move (Square from, Square to);
     void generate_pawn (Square from);
@@ -312,6 +317,32 @@ Position MoveGenerator::play_candidate (
     return next;
 }
 
+std::uint64_t MoveGenerator::count_sequences (
+    unsigned depth
+)
+{
+    if (depth == 0)
+    {
+        return 1;
+    }
+    const auto moves = generate();
+    if (depth == 1)
+    {
+        return moves.size();
+    }
+
+    // Board transitions alone suffice for perft. Even a FEN
+    // with a maximum counter still has the same legal tree.
+    std::uint64_t count = 0;
+    for (Move move : moves)
+    {
+        const auto next = play_candidate(move);
+        count +=
+            MoveGenerator(next).count_sequences(depth - 1);
+    }
+    return count;
+}
+
 std::optional<Position> MoveGenerator::apply (
     Move move
 )
@@ -322,29 +353,56 @@ std::optional<Position> MoveGenerator::apply (
         return std::nullopt;
     }
 
-    Position next = play_candidate(move);
-    const bool reset_clock =
-        position_.piece_at(move.from).type ==
-            PieceType::pawn ||
-        position_.piece_at(move.to).type !=
-            PieceType::empty;
     constexpr auto max_counter =
         std::numeric_limits<std::uint64_t>::max();
-    if ((!reset_clock &&
-         next.halfmove_clock_ == max_counter) ||
+    if ((!resets_halfmove_clock(move) &&
+         position_.halfmove_clock() == max_counter) ||
         (colour_ == Colour::black &&
-         next.fullmove_number_ == max_counter))
+         position_.fullmove_number() == max_counter))
     {
         return std::nullopt;
     }
-
-    next.halfmove_clock_ =
-        reset_clock ? 0 : next.halfmove_clock_ + 1;
+    Position next = play_for_search(move);
     if (colour_ == Colour::black)
     {
         ++next.fullmove_number_;
     }
     return next;
+}
+
+bool MoveGenerator::resets_halfmove_clock (
+    Move move
+) const
+{
+    // An en passant capture is covered by the pawn test.
+    return position_.piece_at(move.from).type ==
+               PieceType::pawn ||
+           position_.piece_at(move.to).type !=
+               PieceType::empty;
+}
+
+Position MoveGenerator::play_for_search (
+    Move move
+) const
+{
+    Position next = play_candidate(move);
+    if (resets_halfmove_clock(move))
+    {
+        next.halfmove_clock_ = 0;
+    }
+    else if (next.halfmove_clock_ <
+             std::numeric_limits<std::uint64_t>::max())
+    {
+        ++next.halfmove_clock_;
+    }
+    return next;
+}
+
+Position detail::search_child (
+    const Position &position, Move move
+)
+{
+    return MoveGenerator(position).play_for_search(move);
 }
 
 std::vector<Move> legal_moves (
@@ -359,5 +417,17 @@ std::optional<Position> apply_move (
 )
 {
     return MoveGenerator(position).apply(move);
+}
+std::uint64_t perft (
+    const Position &position, unsigned depth
+)
+{
+    if (depth > max_perft_depth)
+    {
+        throw std::invalid_argument(
+            "perft depth is out of range"
+        );
+    }
+    return MoveGenerator(position).count_sequences(depth);
 }
 } // namespace kci

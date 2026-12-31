@@ -1,17 +1,38 @@
+#include "analysis_cli.hpp"
 #include "kci/fen.hpp"
 #include "kci/movegen.hpp"
+#include "protocol.hpp"
+#include "uci.hpp"
 
 #include <algorithm>
 #include <iostream>
-#include <utility>
 
 int main (
     int argc, char **argv
 )
 {
-    if (argc != 3 || std::string_view(argv[1]) != "moves")
+    if (argc == 1)
     {
-        std::cerr << "Usage: kci moves '<FEN>'\n";
+        kci::detail::run_uci(std::cin, std::cout);
+        return 0;
+    }
+    const std::string_view command = argv[1];
+    if (command == "analyse")
+    {
+        return kci::detail::run_analysis_cli(
+            std::span{argv + 2,
+                      static_cast<std::size_t>(argc - 2)},
+            std::cout,
+            std::cerr
+        );
+    }
+    if (!(command == "moves" && argc == 3) &&
+        !(command == "perft" && argc == 4))
+    {
+        std::cerr
+            << "Usage: kci | kci moves '<FEN>' | kci perft "
+               "'<FEN>' <depth> | kci analyse --fen "
+               "'<FEN>'\n";
         return 2;
     }
 
@@ -25,19 +46,25 @@ int main (
     }
 
     const auto &position = std::get<kci::Position>(parsed);
+    if (command == "perft")
+    {
+        const auto depth =
+            kci::detail::read_number<unsigned>(argv[3]);
+        if (!depth || *depth > kci::max_perft_depth)
+        {
+            std::cerr << "Perft depth must be an integer "
+                         "from 0 to "
+                      << kci::max_perft_depth << '\n';
+            return 2;
+        }
+        std::cout << kci::perft(position, *depth) << '\n';
+        return 0;
+    }
+
     std::vector<std::string> moves;
     for (const auto move : kci::legal_moves(position))
     {
-        std::string name = kci::square_name(move.from) +
-                           kci::square_name(move.to);
-        if (move.promotion != kci::PieceType::empty)
-        {
-            constexpr std::string_view symbols = " pnbrqk";
-            name += symbols[static_cast<std::size_t>(
-                move.promotion
-            )];
-        }
-        moves.push_back(std::move(name));
+        moves.push_back(kci::detail::coordinate_move(move));
     }
 
     std::ranges::sort(moves);
