@@ -24,13 +24,14 @@ int main (
                                        std::cout,
                                        std::cerr);
     }
-    if (command == "analyse")
+    if (command == "analyse" || command == "evaluate")
     {
         return kci::detail::run_analysis_cli(
             std::span{argv + 2,
                       static_cast<std::size_t>(argc - 2)},
             std::cout,
-            std::cerr
+            std::cerr,
+            command == "evaluate"
         );
     }
     if (!(command == "moves" && argc == 3) &&
@@ -39,7 +40,8 @@ int main (
         std::cerr
             << "Usage: kci | kci moves '<FEN>' | kci perft "
                "'<FEN>' <depth> | kci analyse --fen "
-               "'<FEN>' | kci import-pgn\n";
+               "'<FEN>' | kci evaluate --fen '<FEN>' | kci "
+               "import-pgn\n";
         return 2;
     }
 

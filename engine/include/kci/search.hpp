@@ -1,6 +1,7 @@
 #pragma once
 
 #include "kci/game.hpp"
+#include "kci/neural.hpp"
 
 #include <chrono>
 #include <stop_token>
@@ -62,5 +63,6 @@ struct SearchResult
 [[nodiscard]] SearchResult
 search (const GameState &game,
         const SearchLimits &limits = {},
-        std::stop_token stop = {});
+        std::stop_token stop = {},
+        const Evaluator &evaluator = {});
 } // namespace kci

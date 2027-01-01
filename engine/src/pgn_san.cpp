@@ -13,7 +13,7 @@ namespace
 std::string san_body (
     const Position &position,
     Move move,
-    const std::vector<Move> &legal
+    std::span<const Move> legal
 )
 {
     constexpr std::string_view symbols = " PNBRQK";
@@ -122,5 +122,19 @@ std::optional<Move> resolve_san (
         return move;
     }
     return std::nullopt;
+}
+std::string format_san (
+    const Position &before,
+    Move move,
+    std::span<const Move> legal,
+    const Position &after
+)
+{
+    auto san = san_body(before, move, legal);
+    if (is_in_check(after, after.side_to_move()))
+    {
+        san += legal_moves(after).empty() ? '#' : '+';
+    }
+    return san;
 }
 } // namespace kci::detail

@@ -56,6 +56,8 @@ def test(executable):
         engine.send("uci")
         engine.receive("id name Kernos Chess Intelligence")
         engine.receive("id author ")
+        engine.receive("option name EvalFile ")
+        engine.receive("option name UsePolicy ")
         engine.receive("uciok")
         engine.send("isready")
         engine.receive("readyok")

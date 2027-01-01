@@ -97,7 +97,7 @@ func (a application) engineStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond(w, 200, map[string]any{"status": "ready", "engine_version": a.engine.version.Engine,
-		"evaluator_version": a.engine.version.Evaluator, "live_active": len(a.live),
+		"evaluator_version": a.engine.version.Evaluator, "model_version": a.engine.version.Model, "live_active": len(a.live),
 		"live_workers": cap(a.live), "review_active": reviewActive, "review_workers": a.config.ReviewWorkers})
 }
 
@@ -248,6 +248,8 @@ func runService() error {
 	path := flag.String("db", "build/kci.sqlite", "SQLite file")
 	enginePath := flag.String("engine", "./build/kci", "Native KCI executable")
 	configPath := flag.String("config", "", "Optional JSON settings")
+	modelPath := flag.String("model", "", "Optional native KCI model file")
+	valueOnly := flag.Bool("value-only", false, "Use the model value without policy ordering")
 	flag.Parse()
 	host, _, err := net.SplitHostPort(*address)
 	if err != nil || !net.ParseIP(host).IsLoopback() {
@@ -271,7 +273,7 @@ func runService() error {
 	if err := config.validate(); err != nil {
 		return err
 	}
-	engine, err := newEngine(*enginePath)
+	engine, err := newEngine(*enginePath, *modelPath, *valueOnly)
 	if err != nil {
 		return err
 	}

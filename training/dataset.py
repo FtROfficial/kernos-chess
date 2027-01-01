@@ -1,7 +1,8 @@
 """Build, resume and verify a versioned supervised position dataset."""
 
 import argparse
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import fcntl
 from hashlib import file_digest, sha256
@@ -167,15 +168,36 @@ def candidates(args):
             groups[split].append(position)
 
     selected = []
-    # A small sampling budget still exercises every
-    # available split. Within a split, order is stable.
-    for index in range(max((len(items) for items in groups.values()), default=0)):
-        for split, items in groups.items():
-            if index < len(items):
-                selected.append((split, items[index]))
-        if args.sample_limit and len(selected) >= args.sample_limit:
-            selected = selected[:args.sample_limit]
-            break
+    if args.phase_balance:
+        phases = ("opening", "middlegame", "endgame")
+        pending = {
+            split: deque(items[index] for index in range(max(map(len, buckets)))
+                         for items in buckets if index < len(items))
+            for split in SPLITS
+            for buckets in [[
+                [position for position in groups[split] if phase(position.fen) == name]
+                for name in phases
+            ]]
+        }
+        # Keep the 80/10/10 group split under a corpus cap,
+        # while drawing from each available phase in each split.
+        while any(pending.values()):
+            for split in ("train",) * 8 + ("validation", "test"):
+                if pending[split]:
+                    selected.append((split, pending[split].popleft()))
+                    if args.sample_limit and len(selected) >= args.sample_limit:
+                        break
+            if args.sample_limit and len(selected) >= args.sample_limit:
+                break
+    else:
+        # The existing smoke corpus prioritises all available splits.
+        for index in range(max((len(items) for items in groups.values()), default=0)):
+            for split, items in groups.items():
+                if index < len(items):
+                    selected.append((split, items[index]))
+            if args.sample_limit and len(selected) >= args.sample_limit:
+                selected = selected[:args.sample_limit]
+                break
     check(selected, "No usable positions after import and split filtering")
     stats = {"input_positions": len(all_positions), "rejected_games": rejected,
              "cross_split_positions_removed": overlap, "duplicates_removed": duplicates}
@@ -253,9 +275,17 @@ def validate(directory, engine=None):
     return manifest
 
 
+def label_chunk(engine, stockfish, depth, checkpoint, items):
+    with Teacher(stockfish) as teacher:
+        for split, position in items:
+            target = checkpoint / (position.context + ".json")
+            row = labelled(engine, teacher, split, position, depth)
+            atomic_write(target, encode(row))
+
+
 def generate(args):
     check(args.version.strip() and 1 <= args.depth <= 30 and args.seed >= 0
-          and args.sample_limit >= 0 and args.max_new_labels >= 0,
+          and args.sample_limit >= 0 and args.max_new_labels >= 0 and 1 <= args.workers <= 8,
           "Invalid dataset limits or seed")
     check(args.pgn or args.positions, "Supply at least one PGN or generated FEN set")
     teacher_path = which(args.stockfish)
@@ -273,6 +303,7 @@ def generate(args):
         settings = {"schema_version": SCHEMA, "dataset_version": args.version, "inputs": inputs,
                     "pipeline_sha256": pipeline,
                     "split_seed": args.seed, "sample_limit": args.sample_limit,
+                    "phase_balance": args.phase_balance,
                     "teacher": {"version": VERSION, "binary_sha256": binary_digest(args.stockfish),
                                 "threads": THREADS, "hash_mib": HASH_MIB, "multipv": MULTIPV, "depth": args.depth},
                     "kci_binary_sha256": binary_digest(args.engine)}
@@ -291,24 +322,29 @@ def generate(args):
         checkpoint = staging / "labels"
         checkpoint.mkdir(exist_ok=True)
         shards = {split: [] for split in SPLITS}
-        new_labels = 0
+        todo = [(split, position) for split, position in selected
+                if not (checkpoint / (position.context + ".json")).exists()]
+        paused = bool(args.max_new_labels and len(todo) > args.max_new_labels)
+        if paused:
+            todo = todo[:args.max_new_labels]
+        if todo:
+            workers = min(args.workers, len(todo))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                jobs = [pool.submit(label_chunk, args.engine, args.stockfish, args.depth,
+                                    checkpoint, todo[index::workers])
+                        for index in range(workers)]
+                for job in jobs:
+                    job.result()
+        if paused:
+            print(f"Checkpointed {len(todo)} new positions")
+            return
         terminals = 0
-        with Teacher(args.stockfish) as teacher:
-            for split, position in selected:
-                target = checkpoint / (position.context + ".json")
-                if target.exists():
-                    row = json.loads(target.read_bytes())
-                else:
-                    if args.max_new_labels and new_labels >= args.max_new_labels:
-                        print(f"Checkpointed {new_labels} new positions")
-                        return
-                    row = labelled(args.engine, teacher, split, position, args.depth)
-                    atomic_write(target, encode(row))
-                    new_labels += 1
-                if row is None:
-                    terminals += 1
-                else:
-                    shards[split].append(row)
+        for split, position in selected:
+            row = json.loads((checkpoint / (position.context + ".json")).read_bytes())
+            if row is None:
+                terminals += 1
+            else:
+                shards[split].append(row)
         publish = staging / "publish"
         publish.mkdir(exist_ok=True)
         manifest = settings | {"counts": stats | {"terminal_positions_skipped": terminals}, "splits": {}}
@@ -366,6 +402,8 @@ def main():
     build.add_argument("--seed", type=int, default=42)
     build.add_argument("--sample-limit", type=int, default=0)
     build.add_argument("--max-new-labels", type=int, default=0)
+    build.add_argument("--workers", type=int, default=1)
+    build.add_argument("--phase-balance", action="store_true")
     verify = modes.add_parser("validate")
     verify.add_argument("--dataset", type=Path, required=True)
     verify.add_argument("--engine", default="./build/kci")

@@ -42,3 +42,9 @@ Run `make backend` to build the local Go service, `make run-backend` to run it, 
 
 The [teacher dataset workflow](docs/architecture/dataset.md) uses `make dataset-fixtures`, `make dataset-generate`, `make dataset-validate` and `make test-dataset`. It runs Stockfish and KCI locally on CPU and supports resuming the same dataset from a checkpoint.
 [0.0.1-G change summary](docs/changes/0.0.1-G.md)
+
+### Hybrid evaluation
+
+The [hybrid model workflow](docs/architecture/neural.md) documents CPU training, checkpointing, native export and optional model selection. Run `make train-env`, `make model-corpus`, `make model-train`, `make model-export` and `make test-model`. Use `--model PATH` for native analysis or `make run-backend BACKEND_MODEL=PATH` for the local service.
+
+The [Stage H summary](docs/changes/0.0.1-H.md) records the first trained checkpoint. The [Stage I summary](docs/changes/0.0.1-I.md) records the equal-time games, positional comparisons and localhost benchmarks for that checkpoint.

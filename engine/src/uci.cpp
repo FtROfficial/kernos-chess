@@ -174,10 +174,14 @@ class Uci
   private:
     void send (std::string_view line);
     void begin (Go request);
+    void set_option (
+        std::span<const std::string_view> arguments
+    );
     void stop ();
 
     std::ostream &output_;
     GameState game_;
+    Evaluator evaluator_;
     std::mutex output_mutex_;
     std::atomic<bool> active_{false};
     // Declared last so the worker joins before its state is
@@ -212,10 +216,12 @@ void Uci::begin (
     worker_ = std::jthread(
         [this,
          game = game_,
+         evaluator = evaluator_,
          request] (std::stop_token token)
         {
-            const auto result =
-                search(game, request.limits, token);
+            const auto result = search(
+                game, request.limits, token, evaluator
+            );
             if (request.infinite && !token.stop_requested())
             {
                 // A mate, terminal root or safety depth cap
@@ -250,6 +256,66 @@ void Uci::stop ()
     }
 }
 
+void Uci::set_option (
+    std::span<const std::string_view> arguments
+)
+{
+    if (arguments.size() < 3 || arguments[0] != "name" ||
+        arguments[2] != "value")
+    {
+        send("info string Invalid engine option");
+        return;
+    }
+    if (arguments[1] == "EvalFile")
+    {
+        Evaluator replacement{nullptr,
+                              evaluator_.use_policy};
+        if (arguments.size() > 3 &&
+            arguments[3] != "<empty>")
+        {
+            // Keep the original spacing within a path.
+            const auto *begin = arguments[3].data();
+            const auto *end = arguments.back().data() +
+                              arguments.back().size();
+            auto loaded =
+                load_evaluator(std::string(begin, end),
+                               evaluator_.use_policy);
+            if (const auto *error =
+                    std::get_if<ModelError>(&loaded))
+            {
+                send("info string Model rejected: " +
+                     error->message);
+                return;
+            }
+            replacement =
+                std::get<Evaluator>(std::move(loaded));
+        }
+        stop();
+        evaluator_ = std::move(replacement);
+    }
+    else if (arguments[1] == "UsePolicy" &&
+             arguments.size() == 4 &&
+             (arguments[3] == "true" ||
+              arguments[3] == "false"))
+    {
+        stop();
+        evaluator_.use_policy = arguments[3] == "true";
+    }
+    else
+    {
+        send("info string Invalid engine option");
+        return;
+    }
+    std::string report = "info string Evaluator ";
+    report += evaluator_.version();
+    if (const auto model = evaluator_.model_version())
+    {
+        report += " model ";
+        report += *model;
+    }
+    send(report);
+}
+
 void Uci::run (
     std::istream &input
 )
@@ -268,11 +334,19 @@ void Uci::run (
         {
             send("id name Kernos Chess Intelligence " +
                  std::string(engine_version) +
-                 "\nid author O: MD\nuciok");
+                 "\nid author O: MD\n"
+                 "option name EvalFile type string default "
+                 "<empty>\n"
+                 "option name UsePolicy type check default "
+                 "true\nuciok");
         }
         else if (command == "isready")
         {
             send("readyok");
+        }
+        else if (command == "setoption")
+        {
+            set_option(arguments);
         }
         else if (command == "position")
         {

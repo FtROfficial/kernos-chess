@@ -81,16 +81,21 @@ type searchRequest struct {
 }
 
 type engineClient struct {
-	path     string
-	identity string
-	version  analysis
+	modelPath string
+	valueOnly bool
+	path      string
+	identity  string
+	version   analysis
 }
 
 type inputError struct{ message string }
 
 func (e inputError) Error() string { return e.message }
 
-func newEngine(path string) (*engineClient, error) {
+func newEngine(path, modelPath string, valueOnly bool) (*engineClient, error) {
+	if valueOnly && modelPath == "" {
+		return nil, errors.New("Value-only mode requires a model")
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -100,7 +105,21 @@ func newEngine(path string) (*engineClient, error) {
 	if _, err = io.Copy(hash, file); err != nil {
 		return nil, err
 	}
-	engine := &engineClient{path: path, identity: hex.EncodeToString(hash.Sum(nil))}
+	if modelPath != "" {
+		model, err := os.Open(modelPath)
+		if err != nil {
+			return nil, err
+		}
+		defer model.Close()
+		// The cache binds to file contents as well as to model
+		// identity and evaluator mode returned by the child.
+		modelHash := sha256.New()
+		if _, err = io.Copy(modelHash, model); err != nil {
+			return nil, err
+		}
+		hash.Write(modelHash.Sum(nil))
+	}
+	engine := &engineClient{path: path, modelPath: modelPath, valueOnly: valueOnly, identity: hex.EncodeToString(hash.Sum(nil))}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	engine.version, err = engine.run(ctx, searchRequest{FEN: startFEN, Depth: 1, Nodes: 1})
@@ -115,6 +134,12 @@ func (e *engineClient) run(ctx context.Context, search searchRequest) (analysis,
 		"--nodes", strconv.FormatInt(search.Nodes, 10)}
 	if search.MoveTime > 0 {
 		args = append(args, "--movetime", strconv.Itoa(search.MoveTime))
+	}
+	if e.modelPath != "" {
+		args = append(args, "--model", e.modelPath)
+		if e.valueOnly {
+			args = append(args, "--value-only")
+		}
 	}
 	if len(search.Moves) != 0 {
 		args = append(append(args, "--moves"), search.Moves...)

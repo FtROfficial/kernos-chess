@@ -31,7 +31,7 @@ func fixtureEngine(t *testing.T) *engineClient {
 	if path == "" {
 		path = "../build/kci"
 	}
-	engine, err := newEngine(path)
+	engine, err := newEngine(path, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,4 +264,82 @@ func TestCacheContextAndScoring(t *testing.T) {
 	if value := moverScore(&score{Kind: "mate_plies", Value: 0}, true).Value; value != 1 {
 		t.Fatal(value)
 	}
+}
+
+// The opt-in test uses published model artefacts and the
+// same SQLite store across three evaluator configurations.
+func TestHybridCacheIsolation(t *testing.T) {
+	model := os.Getenv("KCI_MODEL")
+	if model == "" {
+		t.Skip("Use make test-hybrid-backend with a trained model")
+	}
+	path := os.Getenv("KCI_ENGINE")
+	if path == "" {
+		path = "../build/kci"
+	}
+	ctx := t.Context()
+	db, err := openStore(filepath.Join(t.TempDir(), "model-cache.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	type selection struct {
+		path, version string
+		valueOnly     bool
+	}
+	modes := []selection{
+		{"", "conventional-1", false},
+		{model, "hybrid-value-1", true},
+		{model, "hybrid-value-policy-1", false},
+	}
+	if alternate := os.Getenv("KCI_ALTERNATE_MODEL"); alternate != "" {
+		modes = append(modes, selection{alternate, "hybrid-value-policy-1", false})
+	}
+	config := defaultConfig()
+	settings := reviewSettings{config.Profiles["quick"], config.Thresholds}
+	for _, mode := range modes {
+		client, err := newEngine(path, mode.path, mode.valueOnly)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if client.version.Evaluator != mode.version || (client.version.Model == nil) != (mode.path == "") {
+			t.Fatalf("Wrong evaluator metadata: %+v", client.version)
+		}
+		batch, err := client.importPGN(ctx, []byte("1.e4 e5 *"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		importID, err := saveImport(ctx, db, batch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := submitJob(ctx, db, "hybrid-test", submitRequest{Import: importID, Profile: "quick"}, settings, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var game importedGame
+		if err := json.Unmarshal(batch.Games[0], &game); err != nil {
+			t.Fatal(err)
+		}
+		queue := newScheduler(db, client)
+		result, hit, err := queue.position(ctx, id, game, []string{"e2e4"}, settings.Profile)
+		if err != nil || hit || result.Evaluator != mode.version || !sameModel(result.Model, client.version.Model) {
+			queue.close()
+			t.Fatalf("Cold lookup reused incompatible result: %v, %+v, %v", hit, result, err)
+		}
+		result, hit, err = queue.position(ctx, id, game, []string{"e2e4"}, settings.Profile)
+		queue.close()
+		if err != nil || !hit || result.Evaluator != mode.version || !sameModel(result.Model, client.version.Model) {
+			t.Fatalf("Warm lookup did not retain versioned result: %v, %+v, %v", hit, result, err)
+		}
+		t.Logf("Verified independent cold and warm lookups for %s model %v", mode.version, modelIdentity(result.Model))
+	}
+}
+
+func modelIdentity(id *string) string {
+	if id == nil {
+		return "none"
+	}
+	return *id
 }

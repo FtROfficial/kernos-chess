@@ -1,17 +1,19 @@
 #include "kci/analysis.hpp"
-#include "kci/evaluation.hpp"
 
 namespace kci
 {
 AnalysisResult analyse (
     const GameState &game,
     const SearchLimits &limits,
-    std::stop_token stop
+    std::stop_token stop,
+    const Evaluator &evaluator
 )
 {
-    return {search(game, limits, stop),
+    const auto model = evaluator.model_version();
+    return {search(game, limits, stop, evaluator),
             engine_version,
-            conventional_evaluator_version,
-            std::nullopt};
+            evaluator.version(),
+            model ? std::optional{std::string(*model)}
+                  : std::nullopt};
 }
 } // namespace kci

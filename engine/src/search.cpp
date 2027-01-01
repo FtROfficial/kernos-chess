@@ -2,7 +2,6 @@
 
 #include "game_rules.hpp"
 #include "geometry.hpp"
-#include "kci/evaluation.hpp"
 #include "kci/movegen.hpp"
 #include "kci/rules.hpp"
 #include "move_tree.hpp"
@@ -115,9 +114,11 @@ class Search
     Search (
         const SearchLimits &limits,
         std::stop_token stop,
-        std::span<const RepetitionKey> history
+        std::span<const RepetitionKey> history,
+        const Evaluator &evaluator
     )
         : limits_(limits), stop_(stop),
+          evaluator_(evaluator),
           history_(history.begin(), history.end()),
           table_(table_size)
     {
@@ -140,6 +141,7 @@ class Search
 
     SearchLimits limits_;
     std::stop_token stop_;
+    const Evaluator &evaluator_;
     Clock::time_point started_ = Clock::now();
     std::vector<RepetitionKey> history_;
     std::vector<std::optional<Entry>> table_;
@@ -253,12 +255,13 @@ std::optional<Line> Search::negamax (
         // and draws above before using the emergency score.
         if (quiet_left == 0)
         {
-            return Line{evaluate_conventional(position),
-                        {}};
+            return Line{
+                evaluate(evaluator_, position, moves), {}};
         }
         if (!in_check)
         {
-            best.score = evaluate_conventional(position);
+            best.score =
+                evaluate(evaluator_, position, moves);
             if (best.score >= beta)
             {
                 return best;
@@ -306,15 +309,49 @@ std::optional<Line> Search::negamax (
         }
     }
 
+    std::optional<PolicyLogits> policy;
+    if (depth > 0 && evaluator_.model &&
+        evaluator_.use_policy)
+    {
+        std::vector<Move> quiet;
+        for (Move move : moves)
+        {
+            if (move != previous &&
+                !tactical(position, move))
+            {
+                quiet.push_back(move);
+            }
+        }
+        if (quiet.size() > 1)
+        {
+            policy = policy_logits(
+                evaluator_, position, moves, quiet
+            );
+        }
+    }
     std::ranges::stable_sort(
         moves,
         [&] (Move left, Move right)
         {
-            return ordering_score(
-                       position, left, previous
-                   ) > ordering_score(position,
-                                      right,
-                                      previous);
+            const int left_priority =
+                ordering_score(position, left, previous);
+            const int right_priority =
+                ordering_score(position, right, previous);
+            if (left_priority != right_priority)
+            {
+                return left_priority > right_priority;
+            }
+            // Policy is only a tie-break among legal quiet
+            // moves.
+            return policy && left_priority == 0 &&
+                   policy_score(*policy,
+                                left,
+                                position.side_to_move()) >
+                       policy_score(
+                           *policy,
+                           right,
+                           position.side_to_move()
+                       );
         }
     );
     for (Move move : moves)
@@ -467,10 +504,11 @@ SearchResult Search::run (
 SearchResult search (
     const GameState &game,
     const SearchLimits &limits,
-    std::stop_token stop
+    std::stop_token stop,
+    const Evaluator &evaluator
 )
 {
-    return Search(limits, stop, game.history())
+    return Search(limits, stop, game.history(), evaluator)
         .run(game.position());
 }
 } // namespace kci

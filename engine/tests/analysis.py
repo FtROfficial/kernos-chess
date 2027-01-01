@@ -24,7 +24,7 @@ def analyse(executable, fen, *flags):
     )
     assert not result.stderr and len(result.stdout.splitlines()) == 1
     record = json.loads(result.stdout)
-    assert record["schema_version"] == 1 and record["engine_version"] == "0.0.1-D"
+    assert record["schema_version"] == 1 and record["engine_version"] == "0.0.1-H"
     assert record["evaluator_version"] == "conventional-1" and record["model_version"] is None
     for field in ("depth", "nodes", "nps", "elapsed_ms"):
         assert type(record[field]) is int and record[field] >= 0, record
