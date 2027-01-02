@@ -47,4 +47,6 @@ The [teacher dataset workflow](docs/architecture/dataset.md) uses `make dataset-
 
 The [hybrid model workflow](docs/architecture/neural.md) documents CPU training, checkpointing, native export and optional model selection. Run `make train-env`, `make model-corpus`, `make model-train`, `make model-export` and `make test-model`. Use `--model PATH` for native analysis or `make run-backend BACKEND_MODEL=PATH` for the local service.
 
+Use `make train` for ongoing training. It generates or reuses a local corpus, resumes from `models/ckpoints/`, publishes `models/latest.kci` and benchmarks each completed epoch against Stockfish. See the [training guide](docs/architecture/training.md) for accelerator setup, server settings and benchmark interpretation.
+
 The [Stage H summary](docs/changes/0.0.1-H.md) records the first trained checkpoint. The [Stage I summary](docs/changes/0.0.1-I.md) records the equal-time games, positional comparisons and localhost benchmarks for that checkpoint.

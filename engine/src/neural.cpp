@@ -234,6 +234,10 @@ std::string_view Evaluator::version () const
     {
         return conventional_evaluator_version;
     }
+    if (!use_value)
+    {
+        return "hybrid-policy-1";
+    }
     return use_policy ? "hybrid-value-policy-1"
                       : "hybrid-value-1";
 }
@@ -324,7 +328,7 @@ float neural_residual (
     std::span<const Move> legal
 )
 {
-    return evaluator.model
+    return evaluator.model && evaluator.use_value
                ? evaluator.model->value(
                      evaluator.model->activate(position,
                                                legal)
@@ -339,7 +343,7 @@ int evaluate (
 )
 {
     const int baseline = evaluate_conventional(position);
-    if (!evaluator.model)
+    if (!evaluator.model || !evaluator.use_value)
     {
         return baseline;
     }

@@ -37,13 +37,27 @@ MODEL_BATCH ?= 64
 MODEL_STOP_AFTER ?= 0
 HYBRID_OUT ?= evidence/0.0.1/I
 MATCH_JOBS ?= 2
+TRAIN_MODELS ?= models
+TRAIN_PYTHON ?= auto
+TRAIN_STOCKFISH ?= $(if $(and $(filter stockfish,$(STOCKFISH)),$(wildcard stockfishtmp/stockfishbin)),./stockfishtmp/stockfishbin,$(STOCKFISH))
+TRAIN_EPOCHS ?= 1
+TRAIN_DEVICE ?= auto
+TRAIN_GAMES ?= 512
+TRAIN_ENDGAMES ?= 768
+TRAIN_LABELS ?= 16384
+TRAIN_DEPTH ?= 14
+TRAIN_BATCH ?= 0
+TRAIN_BENCHMARK_MS ?= 30
+TRAIN_BENCHMARK_PLIES ?= 160
+TRAIN_BENCHMARK_PAIRS ?= 2
+TRAIN_PGN ?=
 ENGINE_FLAGS := -pthread -std=c++20 -Wall -Wextra -Wpedantic -Iengine/include
 SOURCES := analysis board evaluation fen game movegen neural rules search
 OBJECTS := $(addprefix build/,$(addsuffix .o,$(SOURCES)))
 PROGRAM_OBJECTS := build/analysis_cli.o build/main.o build/pgn.o build/pgn_san.o build/protocol.o build/uci.o
 FORMAT_FILES := $(wildcard engine/include/kci/*.hpp engine/src/*.hpp engine/src/*.cpp engine/tests/*.cpp)
 
-.PHONY: all help test test-engine test-pgn test-uci test-analysis backend run-backend test-backend bench-review test-reference bench-analysis dataset-fixtures dataset-generate dataset-validate test-dataset train-env model-corpus model-train model-export test-model bench-hybrid bench-hybrid-match bench-hybrid-review test-hybrid-backend format-check clean
+.PHONY: all help test test-engine test-pgn test-uci test-analysis backend run-backend test-backend bench-review test-reference bench-analysis dataset-fixtures dataset-generate dataset-validate test-dataset train train-env model-corpus model-train model-export test-model bench-hybrid bench-hybrid-match bench-hybrid-review test-hybrid-backend format-check clean
 
 all: build/libkci.a build/kci
 
@@ -63,6 +77,7 @@ help:
 		'make dataset-generate Label DATASET_PGN or DATASET_POSITIONS with STOCKFISH' \
 		'make dataset-validate Verify DATASET_OUT against native legal replay' \
 		'make test-dataset    Check real teacher labels, splits and checkpoint recovery' \
+		'make train          Resume training, publish latest.kci and play Stockfish benchmarks' \
 		'make train-env      Install the pinned CPU training packages into MODEL_VENV' \
 		'make model-train    Train or resume the value and policy heads' \
 		'make model-export   Publish native weights and held-out metrics' \
@@ -142,6 +157,14 @@ model-corpus: build/kci-corpus build/kci
 		--output "$(MODEL_CORPUS)/dataset" --version kci-0.0.1-H --depth "$(MODEL_DEPTH)" \
 		--seed "$(DATASET_SEED)" --sample-limit "$(MODEL_LABELS)" --workers "$(MODEL_LABEL_WORKERS)" --phase-balance \
 		--max-new-labels "$(DATASET_MAX_NEW_LABELS)"
+
+train: build/kci build/kci-corpus
+	$(PYTHON) -B training/train.py --python "$(TRAIN_PYTHON)" --models "$(TRAIN_MODELS)" \
+		--stockfish "$(TRAIN_STOCKFISH)" --epochs "$(TRAIN_EPOCHS)" --device "$(TRAIN_DEVICE)" \
+		--seed "$(DATASET_SEED)" --games "$(TRAIN_GAMES)" --endgames "$(TRAIN_ENDGAMES)" \
+		--labels "$(TRAIN_LABELS)" --depth "$(TRAIN_DEPTH)" --batch "$(TRAIN_BATCH)" \
+		--benchmark-ms "$(TRAIN_BENCHMARK_MS)" --benchmark-plies "$(TRAIN_BENCHMARK_PLIES)" \
+		--benchmark-pairs "$(TRAIN_BENCHMARK_PAIRS)" $(if $(TRAIN_PGN),--pgn "$(TRAIN_PGN)")
 
 train-env:
 	$(PYTHON) -m venv "$(MODEL_VENV)"

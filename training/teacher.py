@@ -15,25 +15,34 @@ MOVE = re.compile(r"[a-h][1-8][a-h][1-8][qrbn]?\Z")
 
 
 class Teacher:
-    def __init__(self, path):
+    def __init__(self, path, expected=VERSION, lines=MULTIPV, *, isolate_signals=False):
         self.path = path
+        self.expected = expected
+        self.multipv = lines
+        self.version = None
+        self.isolate_signals = isolate_signals
         self.process = None
         self.lines = Queue()
         self.reader = None
 
     def __enter__(self):
         self.process = Popen([self.path], stdin=PIPE, stdout=PIPE,
-                             stderr=DEVNULL, text=True, encoding="utf-8")
+                             stderr=DEVNULL, text=True, encoding="utf-8",
+                             start_new_session=self.isolate_signals)
         self.reader = Thread(target=self._read, daemon=True)
         self.reader.start()
         try:
             self._send("uci")
             replies = self._until("uciok", 10)
-            if f"id name {VERSION}" not in replies:
-                raise ValueError(f"Expected {VERSION} from the teacher")
+            names = [line.removeprefix("id name ") for line in replies if line.startswith("id name ")]
+            if len(names) != 1 or not names[0].startswith("Stockfish "):
+                raise ValueError("Expected a Stockfish UCI executable")
+            self.version = names[0]
+            if self.expected is not None and self.version != self.expected:
+                raise ValueError(f"Expected {self.expected}, got {self.version}")
             self._send(f"setoption name Threads value {THREADS}")
             self._send(f"setoption name Hash value {HASH_MIB}")
-            self._send(f"setoption name MultiPV value {MULTIPV}")
+            self._send(f"setoption name MultiPV value {self.multipv}")
             self._send("isready")
             self._until("readyok", 10)
         except BaseException:
@@ -80,6 +89,18 @@ class Teacher:
             replies.append(line)
         raise TimeoutError(f"Teacher timed out waiting for {prefix}")
 
+    def reset(self):
+        self._send("ucinewgame")
+        self._send("isready")
+        self._until("readyok", 10)
+
+    def best_move(self, fen, moves, milliseconds):
+        suffix = " moves " + " ".join(moves) if moves else ""
+        self._send("position fen " + fen + suffix)
+        self._send(f"go movetime {milliseconds}")
+        _, reply = self._until("bestmove", 10 + milliseconds / 1000)
+        return reply.split()[1]
+
     def label(self, fen, moves, legal, depth):
         # Clear previous search state so an uninterrupted and
         # a resumed run use the same starting conditions.
@@ -90,7 +111,7 @@ class Teacher:
         suffix = " moves " + " ".join(moves) if moves else ""
         self._send("position fen " + fen + suffix)
         self._send(f"go depth {depth}")
-        replies, best_line = self._until("bestmove", 30)
+        replies, best_line = self._until("bestmove", max(30, (depth - 14) * 60))
         best = best_line.split()[1]
         if best not in legal:
             raise ValueError(f"Teacher returned an illegal best move {best}")
@@ -120,7 +141,7 @@ class Teacher:
                           "value": int(value), "perspective": "side_to_move"},
             }
 
-        size = min(MULTIPV, len(legal))
+        size = min(self.multipv, len(legal))
         ranks = list(range(1, size + 1))
         for achieved in sorted(at_depth, reverse=True):
             lines = at_depth[achieved]

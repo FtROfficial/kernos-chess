@@ -23,6 +23,7 @@ struct Evaluator
 {
     std::shared_ptr<const NeuralModel> model;
     bool use_policy = true;
+    bool use_value = true;
 
     [[nodiscard]] std::string_view version () const;
     [[nodiscard]] std::optional<std::string_view>

@@ -22,6 +22,7 @@ struct Request
     SearchLimits limits;
     std::string_view model;
     bool value_only = false;
+    bool policy_only = false;
 };
 
 std::optional<Request> read_request (
@@ -35,6 +36,11 @@ std::optional<Request> read_request (
         if (flag == "--value-only" && !request.value_only)
         {
             request.value_only = true;
+            continue;
+        }
+        if (flag == "--policy-only" && !request.policy_only)
+        {
+            request.policy_only = true;
             continue;
         }
         if (index == arguments.size())
@@ -100,7 +106,9 @@ std::optional<Request> read_request (
     }
 
     if (request.fen.empty() ||
-        (request.value_only && request.model.empty()))
+        ((request.value_only || request.policy_only) &&
+         request.model.empty()) ||
+        (request.value_only && request.policy_only))
     {
         return std::nullopt;
     }
@@ -242,6 +250,22 @@ void write_evaluation (
     );
     output << "{\"schema_version\":1,\"fen\":";
     json_string(output, serialise_fen(position));
+    const auto status = game.status();
+    const char *result = "*";
+    if (status.outcome == Outcome::checkmate)
+    {
+        result = position.side_to_move() == Colour::white
+                     ? "0-1"
+                     : "1-0";
+    }
+    else if (status.outcome != Outcome::ongoing ||
+             status.claims.threefold ||
+             status.claims.fifty_moves)
+    {
+        result = "1/2-1/2";
+    }
+    output << ",\"game_result\":";
+    json_string(output, result);
     output << ",\"evaluator_version\":";
     json_string(output, evaluator.version());
     output << ",\"model_version\":";
@@ -304,7 +328,8 @@ int run_analysis_cli (
                     "invalid_arguments",
                     "Usage: kci analyse|evaluate --fen "
                     "'<FEN>' [--model PATH] "
-                    "[--value-only] [--moves MOVE ...]. "
+                    "[--value-only|--policy-only] "
+                    "[--moves MOVE ...]. "
                     "Analyse also accepts search limits.");
         return 2;
     }
@@ -333,6 +358,7 @@ int run_analysis_cli (
             return 1;
         }
         evaluator = std::get<Evaluator>(std::move(loaded));
+        evaluator.use_value = !request->policy_only;
     }
     const auto &root = std::get<GameState>(game);
     if (evaluation_only)

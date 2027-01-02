@@ -83,6 +83,7 @@ class Position:
     group: str
     source: dict
     outcome: str | None
+    tactical: bool = False
 
     @property
     def key(self):
@@ -107,7 +108,8 @@ def from_game(game, file_hash):
         yield Position(fen, start, moves[:ply], keys[:ply+1], group,
                        {"kind": "pgn", "input_sha256": file_hash,
                         "game_index": game["game_index"], "ply": ply},
-                       None if game["result"] == "*" else game["result"])
+                       None if game["result"] == "*" else game["result"],
+                       ply > 0 and any(mark in mainline[ply-1]["san"] for mark in "x+#="))
 
 
 def from_fen_set(engine, data, file_hash):
@@ -169,16 +171,16 @@ def candidates(args):
 
     selected = []
     if args.phase_balance:
-        phases = ("opening", "middlegame", "endgame")
-        pending = {
-            split: deque(items[index] for index in range(max(map(len, buckets)))
-                         for items in buckets if index < len(items))
-            for split in SPLITS
-            for buckets in [[
-                [position for position in groups[split] if phase(position.fen) == name]
-                for name in phases
-            ]]
-        }
+        buckets = defaultdict(list)
+        for split, positions in groups.items():
+            for position in positions:
+                buckets[split, phase(position.fen), args.tactical_balance and position.tactical].append(position)
+        pending = {}
+        for split in SPLITS:
+            phases = ("opening", "middlegame", "endgame")
+            choices = [buckets[split, name, tactical] for name in phases for tactical in (False, True)]
+            pending[split] = deque(group[index] for index in range(max(map(len, choices)))
+                                   for group in choices if index < len(group))
         # Keep the 80/10/10 group split under a corpus cap,
         # while drawing from each available phase in each split.
         while any(pending.values()):
@@ -275,8 +277,8 @@ def validate(directory, engine=None):
     return manifest
 
 
-def label_chunk(engine, stockfish, depth, checkpoint, items):
-    with Teacher(stockfish) as teacher:
+def label_chunk(engine, stockfish, version, depth, checkpoint, items):
+    with Teacher(stockfish, expected=version) as teacher:
         for split, position in items:
             target = checkpoint / (position.context + ".json")
             row = labelled(engine, teacher, split, position, depth)
@@ -303,8 +305,8 @@ def generate(args):
         settings = {"schema_version": SCHEMA, "dataset_version": args.version, "inputs": inputs,
                     "pipeline_sha256": pipeline,
                     "split_seed": args.seed, "sample_limit": args.sample_limit,
-                    "phase_balance": args.phase_balance,
-                    "teacher": {"version": VERSION, "binary_sha256": binary_digest(args.stockfish),
+                    "phase_balance": args.phase_balance, "tactical_balance": args.tactical_balance,
+                    "teacher": {"version": args.teacher_version, "binary_sha256": binary_digest(args.stockfish),
                                 "threads": THREADS, "hash_mib": HASH_MIB, "multipv": MULTIPV, "depth": args.depth},
                     "kci_binary_sha256": binary_digest(args.engine)}
         frozen = staging / "settings.json"
@@ -330,7 +332,7 @@ def generate(args):
         if todo:
             workers = min(args.workers, len(todo))
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                jobs = [pool.submit(label_chunk, args.engine, args.stockfish, args.depth,
+                jobs = [pool.submit(label_chunk, args.engine, args.stockfish, args.teacher_version, args.depth,
                                     checkpoint, todo[index::workers])
                         for index in range(workers)]
                 for job in jobs:
@@ -404,6 +406,8 @@ def main():
     build.add_argument("--max-new-labels", type=int, default=0)
     build.add_argument("--workers", type=int, default=1)
     build.add_argument("--phase-balance", action="store_true")
+    build.add_argument("--tactical-balance", action="store_true")
+    build.add_argument("--teacher-version", default=VERSION)
     verify = modes.add_parser("validate")
     verify.add_argument("--dataset", type=Path, required=True)
     verify.add_argument("--engine", default="./build/kci")

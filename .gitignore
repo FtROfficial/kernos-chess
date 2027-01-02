@@ -1,3 +1,5 @@
-doc/
-evidence/
-build/
+/doc/
+/evidence/
+/build/
+/stockfishtmp/
+/models/

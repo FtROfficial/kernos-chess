@@ -111,6 +111,10 @@ class Rows:
 def read_rows(directory, split):
     children = [json.loads(line) for line in (directory / (split + ".jsonl")).read_bytes().splitlines()]
     check(children, f"Dataset split is empty: {split}")
+    return encode_rows(children)
+
+
+def encode_rows(children, outcome_weight=0):
     inputs, actions, masks, policy, values, value_masks = [], [], [], [], [], []
     for item in children:
         row_features, baseline = features_and_baseline(item["fen"], item["legal_moves"])
@@ -124,6 +128,12 @@ def read_rows(directory, split):
         scores = [candidate["score"] for candidate in alternatives]
         is_cp = scores[0]["kind"] == "centipawns"
         raw_value = (scores[0]["value"] - baseline) / RESIDUAL_CP if is_cp else 0
+        outcome = item.get("game_outcome")
+        if outcome_weight and is_cp and outcome in ("1-0", "0-1", "1/2-1/2"):
+            result_cp = 0
+            if outcome != "1/2-1/2":
+                result_cp = 600 if (outcome == "1-0") == (item["side_to_move"] == "w") else -600
+            raw_value = (1 - outcome_weight) * raw_value + outcome_weight * (result_cp - baseline) / RESIDUAL_CP
         values.append(max(-1.0, min(1.0, raw_value)))
         value_masks.append(is_cp)
         if all(score["kind"] == "centipawns" for score in scores):
@@ -158,7 +168,7 @@ def loss_at(model, batch, indices):
 
 @torch.no_grad()
 def metrics(model, batch):
-    indices = torch.arange(len(batch.children))
+    indices = torch.arange(len(batch.children), device=batch.features.device)
     loss = loss_at(model, batch, indices).item()
     value, policy = model(batch.features)
     ranked = selected_logits(policy, batch.actions).masked_fill(~batch.mask, -1e9).argmax(-1)
@@ -223,7 +233,12 @@ def train_locked(args, manifest):
     best_epoch = 0
     if checkpoint.exists():
         saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
-        check(saved["settings"] == settings, "Training checkpoint configuration differs")
+        # This refactor keeps the legacy training objective and
+        # output byte format. Accept that exact prior trainer.
+        compatible = dict(saved["settings"])
+        if compatible["trainer_sha256"] == "49d4241f0b43ed62d31159ae893b3aa8aa58f838be0f978eb7886056a93ec811":
+            compatible["trainer_sha256"] = settings["trainer_sha256"]
+        check(compatible == settings, "Training checkpoint configuration differs")
         model.load_state_dict(saved["weights"])
         optimiser.load_state_dict(saved["optimiser"])
         torch.set_rng_state(saved["torch_rng"])
@@ -257,14 +272,7 @@ def train_locked(args, manifest):
     print(f"Checkpointed epoch {len(previous)} of {args.epochs}; selected epoch {best_epoch}")
 
 
-def export(args):
-    manifest = validate(args.dataset)
-    saved = torch.load(args.run / "checkpoint.pt", map_location="cpu", weights_only=True)
-    check(saved["settings"]["dataset_hash"] == digest(encode(manifest)), "Export dataset differs")
-    check(saved["epoch"] == saved["settings"]["epochs"], "Complete training before publishing")
-    environment(saved["settings"]["seed"])
-    model = Model()
-    model.load_state_dict(saved["best"])
+def native_export(model):
     states = model.state_dict()
     tensors = [states["trunk.weight"].transpose(0, 1), states["trunk.bias"],
                states["value.weight"], states["value.bias"],
@@ -274,6 +282,18 @@ def export(args):
     identity = digest(payload)
     contents = identity.encode() + payload
     artefact = MAGIC + struct.pack("<I", zlib.crc32(contents)) + contents
+    return identity, artefact
+
+
+def export(args):
+    manifest = validate(args.dataset)
+    saved = torch.load(args.run / "checkpoint.pt", map_location="cpu", weights_only=True)
+    check(saved["settings"]["dataset_hash"] == digest(encode(manifest)), "Export dataset differs")
+    check(saved["epoch"] == saved["settings"]["epochs"], "Complete training before publishing")
+    environment(saved["settings"]["seed"])
+    model = Model()
+    model.load_state_dict(saved["best"])
+    identity, artefact = native_export(model)
     args.output.mkdir(parents=True, exist_ok=True)
     binary = args.output / "model.kci"
     report = args.output / "manifest.json"
